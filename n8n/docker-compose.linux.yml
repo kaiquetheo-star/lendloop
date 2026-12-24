@@ -1,0 +1,9 @@
+# Linux hosts where a firewall blocks container-to-host traffic: share the host network.
+services:
+  n8n:
+    network_mode: host
+    ports: !reset []
+    extra_hosts: !reset []
+    environment:
+      CONVEX_SITE_URL: ${CONVEX_SITE_URL:-http://127.0.0.1:3211}
+      N8N_LISTEN_ADDRESS: 127.0.0.1

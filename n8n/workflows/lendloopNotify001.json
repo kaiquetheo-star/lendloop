@@ -1,0 +1,179 @@
+{
+  "id": "lendloopNotify001",
+  "name": "LendLoop - Request notifications",
+  "nodes": [
+    {
+      "id": "6c3eb542-3ddb-5cde-8051-9635ac45d782",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "lendloop-loan"
+    },
+    {
+      "id": "fe212297-5f5a-5ae1-94a5-1dbbaabd4613",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst raw = (await this.helpers.getBinaryDataBuffer($itemIndex, 'data')).toString('utf8');\nconst { headers } = $('Loan event webhook').item.json;\nconst timestamp = String(headers['x-lendloop-timestamp'] ?? '');\nconst received = Buffer.from(String(headers['x-lendloop-signature'] ?? ''));\nconst expected = Buffer.from(crypto.createHmac('sha256', $env.AUTOMATION_SECRET).update(`${timestamp}.${raw}`).digest('hex'));\nconst fresh = Math.abs(Date.now() - Number(timestamp)) <= 5 * 60 * 1000;\nconst valid = fresh && received.length === expected.length && crypto.timingSafeEqual(received, expected);\nif (!valid) return { json: { valid } };\nconst event = JSON.parse(raw);\nconst seen = $getWorkflowStaticData('global').seen ?? {};\nreturn { json: { valid, duplicate: Boolean(seen[event.eventId]), event } };",
+        "mode": "runOnceForEachItem"
+      }
+    },
+    {
+      "id": "73313cd8-820a-5c8d-a801-974878b75059",
+      "name": "Valid signature?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "57b41186-8ecc-55ba-98a1-498ea1c7bdf5",
+      "name": "Notify user",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "const { event, duplicate } = $json;\nif (duplicate) return { json: { delivered: false, duplicate: true, eventId: event.eventId } };\nconst text = {\n  'loan.requested': 'You have a new borrow request for',\n  'loan.cancelled': 'A borrow request was cancelled for',\n  'loan.approved': 'Your request was approved for',\n  'loan.declined': 'Your request was declined for',\n  'loan.returned': 'Your loan was marked as returned for',\n}[event.type];\nif (!text) throw new Error('Unknown event type');\n\nconst message = `To ${event.to.name} <${event.to.email}>: ${text} \"${event.tool}\" (${event.startDate} to ${event.endDate})`;\nif ($env.NOTIFY_WEBHOOK_URL) {\n  // Slack and Discord incoming webhooks: only the text leaves the system.\n  await this.helpers.httpRequest({ method: 'POST', url: $env.NOTIFY_WEBHOOK_URL, body: { content: message, text: message }, json: true, timeout: 10000 });\n} else {\n  console.log('[LendLoop mock notification] ' + message);\n}\n\nconst state = $getWorkflowStaticData('global');\nstate.seen = state.seen ?? {};\nstate.seen[event.eventId] = Date.now();\nfor (const [id, at] of Object.entries(state.seen)) if (Date.now() - at > 7 * 86400000) delete state.seen[id];\nreturn { json: { delivered: true, eventId: event.eventId, message } };",
+        "mode": "runOnceForEachItem"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "720fbe87-7644-552d-9194-05ffe1afdd88",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"ok\": true } }}"
+      }
+    },
+    {
+      "id": "aeaec883-6c44-5c50-9e25-8a4cc105800c",
+      "name": "Respond unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"invalid signature\" } }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Valid signature?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid signature?": {
+      "main": [
+        [
+          {
+            "node": "Notify user",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify user": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "errorWorkflow": "lendloopErrors001"
+  },
+  "active": false
+}

@@ -1,0 +1,52 @@
+{
+  "id": "lendloopErrors001",
+  "name": "LendLoop - Error handler",
+  "nodes": [
+    {
+      "id": "a7585c22-5138-599a-a761-4412a1852faa",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "9f20c7be-3d5e-560e-9ee0-895e76f5bc1b",
+      "name": "Record failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const { workflow, execution } = $json;\nconst summary = `[LendLoop ALERT] \"${workflow?.name}\" failed at ${execution?.lastNodeExecuted ?? 'trigger'}: ${execution?.error?.message ?? 'unknown error'}`;\nconsole.log(summary);\nif ($env.ALERT_WEBHOOK_URL) {\n  await this.helpers.httpRequest({ method: 'POST', url: $env.ALERT_WEBHOOK_URL, body: { content: summary, text: summary }, json: true });\n}\nreturn { json: { summary, executionId: execution?.id } };",
+        "mode": "runOnceForEachItem"
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Record failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all"
+  },
+  "active": false
+}

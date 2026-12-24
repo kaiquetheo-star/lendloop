@@ -1,0 +1,440 @@
+{
+  "id": "lendloopOverdue01",
+  "name": "LendLoop - Daily overdue reminders",
+  "nodes": [
+    {
+      "id": "cf5072e3-f521-50ca-89d4-6fa3d441461d",
+      "name": "Every day at 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d999d244-aaef-5b15-a848-f58ac4944487",
+      "name": "Sign overdue query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst method = 'GET', path = '/automation/overdue';\nconst body = '';\nconst timestamp = String(Date.now());\nconst signature = crypto.createHmac('sha256', $env.AUTOMATION_SECRET).update(`${timestamp}.${method}.${path}.${body}`).digest('hex');\nreturn [{ json: { timestamp, signature } }];"
+      }
+    },
+    {
+      "id": "35930293-9692-5efd-aa77-99c55cf07f2d",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $env.CONVEX_SITE_URL }}/automation/overdue",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "98401a96-440a-555b-816d-4edd13cc29b7",
+      "name": "One item per loan",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "loans",
+        "options": {}
+      }
+    },
+    {
+      "id": "33f0bd81-1cc0-5507-ab91-eaf3eb2bbd6c",
+      "name": "Sign claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst method = 'POST', path = '/automation/reminders/claim';\nconst body = JSON.stringify({ loanId: $json.loanId });\nconst timestamp = String(Date.now());\nconst signature = crypto.createHmac('sha256', $env.AUTOMATION_SECRET).update(`${timestamp}.${method}.${path}.${body}`).digest('hex');\nreturn { json: { timestamp, signature, body } };",
+        "mode": "runOnceForEachItem"
+      }
+    },
+    {
+      "id": "fbe23efd-65ca-566f-b2f3-dd680dd96b56",
+      "name": "Claim reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/automation/reminders/claim",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "8435fdb8-5ceb-503a-ada4-0226af51f5e8",
+      "name": "Only claimed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const loans = $('One item per loan').all();\nreturn $input.all().flatMap((item, i) => item.json.claimed ? [{ json: loans[i].json, pairedItem: i }] : []);"
+      }
+    },
+    {
+      "id": "29b6eac2-588f-5269-88f4-cca81695bd7b",
+      "name": "Send reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const message = `To ${$json.to.name} <${$json.to.email}>: \"${$json.tool}\" was due on ${$json.endDate}. Please return it.`;\nif ($env.NOTIFY_WEBHOOK_URL) {\n  // Slack and Discord incoming webhooks: only the text leaves the system.\n  await this.helpers.httpRequest({ method: 'POST', url: $env.NOTIFY_WEBHOOK_URL, body: { content: message, text: message }, json: true, timeout: 10000 });\n} else {\n  console.log('[LendLoop mock notification] ' + message);\n}\nreturn { json: { loanId: $json.loanId, ok: true } };",
+        "mode": "runOnceForEachItem"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "59b01439-9846-5734-92e3-2c812a7ea643",
+      "name": "Sign success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst method = 'POST', path = '/automation/reminders/complete';\nconst body = JSON.stringify({ loanId: $json.loanId, ok: true });\nconst timestamp = String(Date.now());\nconst signature = crypto.createHmac('sha256', $env.AUTOMATION_SECRET).update(`${timestamp}.${method}.${path}.${body}`).digest('hex');\nreturn { json: { timestamp, signature, body } };",
+        "mode": "runOnceForEachItem"
+      }
+    },
+    {
+      "id": "ac409a9a-c5b5-5483-9f69-98c2188643f7",
+      "name": "Write back sent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/automation/reminders/complete",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "5e15f4bb-c179-5c0c-bcfb-3e98bae5603a",
+      "name": "Sign failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        120
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst method = 'POST', path = '/automation/reminders/complete';\nconst body = JSON.stringify({ loanId: $json.loanId, ok: false });\nconst timestamp = String(Date.now());\nconst signature = crypto.createHmac('sha256', $env.AUTOMATION_SECRET).update(`${timestamp}.${method}.${path}.${body}`).digest('hex');\nreturn { json: { timestamp, signature, body } };",
+        "mode": "runOnceForEachItem"
+      }
+    },
+    {
+      "id": "fe24dfa6-9118-5369-8050-c0407a9133fa",
+      "name": "Write back failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/automation/reminders/complete",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "fc9aaffd-d35f-521b-9b51-00768f860b88",
+      "name": "Fail the run",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        120
+      ],
+      "parameters": {
+        "errorMessage": "One or more overdue reminders could not be sent"
+      }
+    },
+    {
+      "id": "5c66b93c-04cf-5d9f-bdcc-1a766508e47d",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every day at 09:00": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign overdue query": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "One item per loan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per loan": {
+      "main": [
+        [
+          {
+            "node": "Sign claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign claim": {
+      "main": [
+        [
+          {
+            "node": "Claim reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim reminder": {
+      "main": [
+        [
+          {
+            "node": "Only claimed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only claimed": {
+      "main": [
+        [
+          {
+            "node": "Send reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminder": {
+      "main": [
+        [
+          {
+            "node": "Sign success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sign failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign success": {
+      "main": [
+        [
+          {
+            "node": "Write back sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign failure": {
+      "main": [
+        [
+          {
+            "node": "Write back failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write back failed": {
+      "main": [
+        [
+          {
+            "node": "Fail the run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "errorWorkflow": "lendloopErrors001"
+  },
+  "active": false
+}
